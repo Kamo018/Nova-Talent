@@ -133,7 +133,7 @@ function openModelProfile(card) {
     ? imagesAttr.split(',').map(s => s.trim()).filter(Boolean)
     : [img.getAttribute('src')];
 
-  currentModel = { name, bio: card.dataset.bio || '', images };
+  currentModel = { name, category, instagram, bio: card.dataset.bio || '', images };
   document.getElementById('modalName').textContent = name;
   document.getElementById('modalCategory').textContent = category;
   document.getElementById('modalBio').textContent = bio;
@@ -230,11 +230,13 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-function showToast(message) {
+let toastTimer = null;
+function showToast(message, duration = 3200) {
   const toast = document.getElementById('toast');
   toast.textContent = message;
   toast.classList.add('show');
-  setTimeout(() => toast.classList.remove('show'), 3200);
+  clearTimeout(toastTimer);
+  if (duration) toastTimer = setTimeout(() => toast.classList.remove('show'), duration);
 }
 
 function handleContact(event) {
@@ -382,81 +384,137 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
-async function renderModelCard() {
+/* ---------- Z-Card (agency comp card) as an A4 PDF, built with html2pdf.js ---------- */
+
+// Edit these once and every card updates
+const AGENCY_CONTACT = {
+  email: 'booking@novatalent.co.za',
+  whatsapp: '+27 71 658 8202',
+  instagram: '@talent_nova',
+  website: 'novatalent.co.za',
+  location: 'Johannesburg, South Africa'
+};
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+// Crops a photo to an exact size (face-friendly, from the top) and shrinks it, so big phone photos stay light
+async function cropPhoto(src, w, h) {
   try {
-    await withTimeout(Promise.all([
-      document.fonts.load('300 64px Fraunces'),
-      document.fonts.load('400 30px Inter')
-    ]), 1500);
-  } catch (e) { /* fall back to system fonts */ }
+    const img = await loadImage(src);
+    const S = 2, c = document.createElement('canvas');
+    c.width = w * S; c.height = h * S;
+    const scale = Math.max(c.width / img.width, c.height / img.height);
+    const sw = c.width / scale, sh = c.height / scale;
+    c.getContext('2d').drawImage(img, (img.width - sw) / 2, 0, sw, sh, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.9);
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+}
 
-  // Use the photo currently showing in the profile
-  const active = document.querySelector('#modalGallery .modal-slide.active img');
-  const src = active ? active.getAttribute('src') : currentModel.images[0];
-  const img = await loadImage(src);
+function buildZCard(model, pics) {
+  const GOLD = '#B5832F', INK = '#1E1A17', MUTED = '#7A7167';
+  const SERIF = 'Fraunces,Georgia,serif', SANS = 'Inter,Arial,sans-serif';
+  const C = AGENCY_CONTACT;
 
-  const W = 1600, H = 900, S = 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = W * S; canvas.height = H * S;
-  const ctx = canvas.getContext('2d');
-  ctx.scale(S, S);
-
-  const gold = '#B5832F', ink = '#1E1A17', muted = '#7A7167';
-  const setSpacing = v => { if ('letterSpacing' in ctx) ctx.letterSpacing = v; };
-
-  ctx.fillStyle = '#F5F2EE';
-  ctx.fillRect(0, 0, W, H);
-
-  // Photo: 3:4 box, cropped from the top so faces stay in frame
-  const px = 200, py = 90, pw = 540, ph = 720;
-  const scale = Math.max(pw / img.width, ph / img.height);
-  const sw = pw / scale, sh = ph / scale;
-  ctx.drawImage(img, (img.width - sw) / 2, 0, sw, sh, px, py, pw, ph);
-
-  // Name
-  const x = 830;
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = gold;
-  ctx.font = '300 64px Fraunces, Georgia, serif';
-  setSpacing('3px');
-  let y = 190;
-  wrapText(ctx, currentModel.name.toUpperCase(), 700).forEach(l => { ctx.fillText(l, x, y); y += 74; });
-  ctx.fillRect(x, y - 38, 80, 3);
-
-  // Details, one per line (Age, Location, Height, Weight...)
-  ctx.fillStyle = muted;
-  ctx.font = '400 32px Inter, Arial, sans-serif';
-  setSpacing('1px');
-  y += 40;
-  currentModel.bio.split('\n').map(s => s.trim()).filter(Boolean).forEach(line => {
-    wrapText(ctx, line.toUpperCase(), 700).forEach(l => { ctx.fillText(l, x, y); y += 50; });
+  const rows = [], notes = [];
+  model.bio.split('\n').map(s => s.trim()).filter(Boolean).forEach(line => {
+    const i = line.indexOf(':');
+    if (i > 0 && i < 24) rows.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]);
+    else notes.push(line);
   });
+  try {
+    if (model.instagram) {
+      const handle = new URL(model.instagram).pathname.split('/').filter(Boolean)[0];
+      if (handle) rows.push(['Instagram', '@' + handle]);
+    }
+  } catch (e) { /* ignore a link that is not a full URL */ }
 
-  // Brand, bottom right corner
-  ctx.textAlign = 'right';
-  ctx.fillStyle = gold;
-  ctx.font = '300 96px Fraunces, Georgia, serif';
-  setSpacing('14px');
-  ctx.fillText('NOVA', W - 80 + 14, 770);
-  ctx.fillStyle = ink;
-  ctx.font = '500 28px Inter, Arial, sans-serif';
-  setSpacing('7px');
-  ctx.fillText('TALENT MANAGEMENT', W - 80 + 7, 820);
+  const photo = (data, w, h) => data
+    ? `<img src="${data}" width="${w}" height="${h}" style="display:block;width:${w}px;height:${h}px">`
+    : `<div style="width:${w}px;height:${h}px;background:#E4DDD3"></div>`;
+  const label = t => `<div style="margin-bottom:10px;font-size:10px;font-weight:500;letter-spacing:4px;text-transform:uppercase;color:${MUTED}">${t}</div>`;
+  const nameSize = model.name.length > 22 ? 32 : 42;
+  const foot = (t, body) => `<div><div style="margin-bottom:2px;font-size:8px;font-weight:500;letter-spacing:3px;text-transform:uppercase;color:${MUTED}">${t}</div>${body}</div>`;
 
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(b => b ? resolve(b) : reject(new Error('the image could not be created')), 'image/png');
-  });
+  return `<div style="width:794px;height:1122px;box-sizing:border-box;padding:40px 44px;background:#F5F2EE;color:${INK};display:flex;flex-direction:column;overflow:hidden;font-family:${SANS}">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;height:56px">
+      <div style="font-family:${SERIF};font-size:34px;font-weight:300;letter-spacing:10px;color:${GOLD};line-height:1">NOVA
+        <div style="font-family:${SANS};font-size:8px;font-weight:500;letter-spacing:4px;color:${MUTED};margin-top:6px">TALENT MANAGEMENT</div></div>
+      <div style="font-size:10px;letter-spacing:3px;text-transform:uppercase;color:${MUTED}">${escapeHtml(model.category || '')}</div>
+    </div>
+    <div style="height:84px;padding-top:20px;box-sizing:border-box">
+      <div style="font-family:${SERIF};font-size:${nameSize}px;font-weight:300;letter-spacing:3px;line-height:1.05;color:${GOLD};text-transform:uppercase">${escapeHtml(model.name)}</div>
+      <div style="width:60px;height:2px;background:${GOLD};margin-top:12px"></div>
+    </div>
+    <div style="display:flex;gap:30px;margin-top:10px;height:${pics.mainH}px">
+      ${photo(pics.main, 450, pics.mainH)}
+      <div style="flex:1;overflow:hidden">
+        ${label('Statistics')}
+        ${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;align-items:baseline;padding:9px 0;border-bottom:1px solid #D9D0C4"><span style="font-size:9px;letter-spacing:2px;text-transform:uppercase;color:${MUTED}">${escapeHtml(k)}</span><span style="font-family:${SERIF};font-size:17px;font-weight:300">${escapeHtml(v)}</span></div>`).join('')}
+        ${notes.length ? `<div style="margin-top:14px;font-size:11px;line-height:1.6;color:${MUTED}">${notes.map(escapeHtml).join('<br>')}</div>` : ''}
+      </div>
+    </div>
+    ${pics.shots.length ? `<div style="margin-top:22px">${label('Portfolio')}<div style="display:flex;gap:10px">${pics.shots.map(s => photo(s, pics.shotW, 262)).join('')}</div></div>` : ''}
+    <div style="flex:1"></div>
+    <div style="height:92px;margin-top:18px;padding-top:14px;box-sizing:border-box;border-top:1px solid ${GOLD};display:flex;justify-content:space-between;font-size:10px;line-height:1.7">
+      ${foot('Bookings', `${escapeHtml(C.email)}<br>WhatsApp ${escapeHtml(C.whatsapp)}`)}
+      ${foot('Follow', `${escapeHtml(C.instagram)}<br>${escapeHtml(C.website)}`)}
+      ${foot('Based in', escapeHtml(C.location))}
+    </div>
+  </div>`;
+}
+
+async function renderZCardPdf() {
+  if (typeof html2pdf === 'undefined') {
+    throw new Error('the PDF tool did not load (check your internet connection)');
+  }
+  try { await withTimeout(document.fonts.ready, 1500); } catch (e) { /* use fallback fonts */ }
+
+  const imgs = currentModel.images;
+  const n = Math.min(4, Math.max(0, imgs.length - 1));       // 3 to 4 portfolio shots when available
+  const mainH = n ? 470 : 690;
+  const shotW = n ? Math.floor((706 - 10 * (n - 1)) / n) : 0;
+  const [main, ...shots] = await Promise.all([
+    cropPhoto(imgs[0], 450, mainH),
+    ...imgs.slice(1, 1 + n).map(src => cropPhoto(src, shotW, 262))
+  ]);
+
+  const stage = document.createElement('div');
+  stage.setAttribute('aria-hidden', 'true');
+  stage.style.cssText = 'position:fixed;left:-10000px;top:0;pointer-events:none';
+  stage.innerHTML = buildZCard(currentModel, { main, shots, mainH, shotW });
+  document.body.appendChild(stage);
+
+  try {
+    await Promise.all(Array.from(stage.querySelectorAll('img')).map(i => i.decode ? i.decode().catch(() => {}) : null));
+    const work = html2pdf().set({
+      margin: 0,
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#F5F2EE', logging: false },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: ['avoid-all'] }
+    }).from(stage.firstElementChild).outputPdf('blob');
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('it took too long, please try again')), 45000));
+    return await Promise.race([work, timeout]);
+  } finally {
+    stage.remove();
+  }
 }
 
 async function downloadModelCard() {
   if (!currentModel) return;
   try {
-    const blob = await renderModelCard();
-    downloadBlob(blob, safeFileName(currentModel.name) + '-Nova-Card.png');
+    showToast('Preparing the Z-Card… this can take a few seconds', 0);
+    const blob = await renderZCardPdf();
+    downloadBlob(blob, safeFileName(currentModel.name) + '-Nova-Z-Card.pdf');
+    showToast('Z-Card downloaded ✓');
   } catch (err) {
     console.error(err);
-    showToast('Could not create the card: ' + err.message);
+    showToast('Could not create the Z-Card: ' + err.message, 9000);
   }
 }
 
@@ -518,12 +576,12 @@ function buildZip(files) {
 async function downloadModelFolder() {
   if (!currentModel) return;
   try {
-    showToast('Preparing the folder…');
+    showToast('Preparing the folder… this can take up to 30 seconds', 0);
     const folder = safeFileName(currentModel.name);
     const files = [];
 
-    const card = await renderModelCard();
-    files.push({ name: `${folder}/${folder}-Nova-Card.png`, data: new Uint8Array(await card.arrayBuffer()) });
+    const card = await renderZCardPdf();
+    files.push({ name: `${folder}/${folder}-Nova-Z-Card.pdf`, data: new Uint8Array(await card.arrayBuffer()) });
 
     for (let i = 0; i < currentModel.images.length; i++) {
       try {
@@ -536,14 +594,45 @@ async function downloadModelFolder() {
     }
 
     downloadBlob(buildZip(files), folder + '.zip');
+    showToast('Folder downloaded ✓');
   } catch (err) {
     console.error(err);
-    showToast('Could not create the folder: ' + err.message);
+    showToast('Could not create the folder: ' + err.message, 9000);
   }
 }
 
 
 /* ---------- Photo folders: data-folder="name" pulls every photo in images/name ---------- */
+
+function probeImage(src) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+    img.src = src;
+  });
+}
+
+/* Fallback when there is no gallery.json (for example when testing on your own computer):
+   looks for photos numbered 1, 2, 3... inside the folder, with or without a prefix. */
+async function findNumberedPhotos(folder, prefix) {
+  const exts = ['jpg', 'jpeg', 'png', 'webp', 'JPG', 'JPEG', 'PNG'];
+  const prefixes = prefix ? [prefix, ''] : [''];
+  for (const pre of prefixes) {
+    const found = [];
+    for (let n = 1; n <= 30; n++) {
+      let hit = null;
+      for (const ext of exts) {
+        const src = `images/${folder}/${pre}${n}.${ext}`;
+        if (await probeImage(src)) { hit = src; break; }
+      }
+      if (!hit) break;
+      found.push(hit);
+    }
+    if (found.length) return found;
+  }
+  return [];
+}
 
 async function applyGalleryFolders() {
   const cards = document.querySelectorAll('.model-card[data-folder]');
@@ -553,11 +642,13 @@ async function applyGalleryFolders() {
   try {
     const res = await fetch('gallery.json', { cache: 'no-cache' });
     if (res.ok) manifest = await res.json();
-  } catch (e) { return; } // no gallery.json: cards keep their own data-images
+  } catch (e) { manifest = {}; } // no gallery.json (e.g. opened from your computer)
 
-  cards.forEach(card => {
-    const list = manifest[(card.dataset.folder || '').trim().toLowerCase()];
-    if (!list || !list.length) return;
+  await Promise.all(Array.from(cards).map(async card => {
+    const folder = (card.dataset.folder || '').trim();
+    let list = manifest[folder.toLowerCase()];
+    if (!list || !list.length) list = await findNumberedPhotos(folder, (card.dataset.prefix || '').trim());
+    if (!list.length) return;
 
     let img = card.querySelector('.model-img');
     if (!img) {
@@ -570,5 +661,5 @@ async function applyGalleryFolders() {
     }
     img.src = list[0]; // first photo in the folder is the main photo
     card.dataset.images = list.join(', ');
-  });
+  }));
 }
